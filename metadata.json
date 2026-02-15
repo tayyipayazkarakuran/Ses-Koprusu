@@ -1,0 +1,7 @@
+{
+  "name": "Ses Köprüsü",
+  "description": "Tarayıcınızı kullanarak cihazlar arasında doğrudan ses paylaşımı yapın. Sunucu yok, kurulum yok.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
