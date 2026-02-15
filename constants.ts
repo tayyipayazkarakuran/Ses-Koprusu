@@ -3,12 +3,8 @@ import { AudioSourceType } from './types';
 export const APP_NAME = "Ses Köprüsü";
 export const APP_VERSION = "1.0.0";
 
-export const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
+// Prefix to ensure our 4-digit codes don't collide easily with other PeerJS users
+export const PEER_ID_PREFIX = "ses-koprusu-v1-";
 
 export const AUDIO_SOURCES = [
   { id: AudioSourceType.MICROPHONE, label: "Mikrofon" },

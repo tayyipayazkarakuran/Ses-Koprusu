@@ -6,8 +6,9 @@ export enum AppMode {
 
 export enum ConnectionState {
   IDLE = 'IDLE',
-  CREATING_OFFER = 'CREATING_OFFER',
-  WAITING_FOR_ANSWER = 'WAITING_FOR_ANSWER',
+  GENERATING_CODE = 'GENERATING_CODE',
+  WAITING_FOR_PEER = 'WAITING_FOR_PEER', // Code ready, waiting for receiver
+  CONNECTING = 'CONNECTING',
   CONNECTED = 'CONNECTED',
   ERROR = 'ERROR',
 }

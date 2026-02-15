@@ -1,44 +1,59 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { RTC_CONFIG, AUDIO_SOURCES } from '../constants';
+import { Peer } from 'peerjs';
+import { PEER_ID_PREFIX, AUDIO_SOURCES } from '../constants';
 import { ConnectionState, AudioSourceType } from '../types';
 import { Button } from './Button';
 import { ConnectionCodeBox } from './ConnectionCodeBox';
 
 export const Sender: React.FC = () => {
   const [connectionState, setConnectionState] = useState<ConnectionState>(ConnectionState.IDLE);
-  const [localOffer, setLocalOffer] = useState<string>('');
-  const [remoteAnswer, setRemoteAnswer] = useState<string>('');
+  const [connectionCode, setConnectionCode] = useState<string>('');
   const [sourceType, setSourceType] = useState<AudioSourceType>(AudioSourceType.SYSTEM);
   const [statusMessage, setStatusMessage] = useState<string>('');
   
-  const peerConnection = useRef<RTCPeerConnection | null>(null);
+  const peerRef = useRef<Peer | null>(null);
   const localStream = useRef<MediaStream | null>(null);
+  const connectionRef = useRef<any>(null);
 
   useEffect(() => {
     return () => {
-      // Cleanup on unmount
-      if (localStream.current) {
-        localStream.current.getTracks().forEach(track => track.stop());
-      }
-      if (peerConnection.current) {
-        peerConnection.current.close();
-      }
+      destroyPeer();
     };
   }, []);
 
-  const startCapture = async () => {
+  const destroyPeer = () => {
+    if (localStream.current) {
+      localStream.current.getTracks().forEach(track => track.stop());
+      localStream.current = null;
+    }
+    if (connectionRef.current) {
+      connectionRef.current.close();
+    }
+    if (peerRef.current) {
+      peerRef.current.destroy();
+      peerRef.current = null;
+    }
+  };
+
+  const generateCode = () => {
+    return Math.floor(1000 + Math.random() * 9000).toString();
+  };
+
+  const startSession = async () => {
+    destroyPeer(); // Clean up previous session if any
     setStatusMessage('');
+    setConnectionState(ConnectionState.GENERATING_CODE);
+
     try {
+      // 1. Get Media Stream
       let stream: MediaStream;
 
       if (sourceType === AudioSourceType.MICROPHONE) {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       } else {
-        // Check if getDisplayMedia is supported (often not on mobile)
         if (!navigator.mediaDevices?.getDisplayMedia) {
-           throw new Error("Sistem sesi paylaşımı bu cihazda desteklenmiyor. Lütfen Mikrofon seçeneğini deneyin.");
+           throw new Error("Sistem sesi paylaşımı bu cihazda desteklenmiyor.");
         }
-
         stream = await navigator.mediaDevices.getDisplayMedia({ 
             video: true, 
             audio: {
@@ -49,52 +64,60 @@ export const Sender: React.FC = () => {
             } 
         });
       }
-
       localStream.current = stream;
-      
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-      peerConnection.current = pc;
 
-      stream.getAudioTracks().forEach(track => {
-        pc.addTrack(track, stream);
+      // 2. Initialize Peer with a random 4 digit code
+      const code = generateCode();
+      const peerId = `${PEER_ID_PREFIX}${code}`;
+      
+      const peer = new Peer(peerId);
+      peerRef.current = peer;
+
+      peer.on('open', (id) => {
+        setConnectionCode(code);
+        setConnectionState(ConnectionState.WAITING_FOR_PEER);
+        setStatusMessage('Ses hazır. Alıcı bekleniyor...');
       });
 
-      pc.onicecandidate = (event) => {
-        if (event.candidate === null) {
-            if (pc.localDescription) {
-                const offerJson = JSON.stringify(pc.localDescription);
-                setLocalOffer(btoa(offerJson));
-            }
+      peer.on('error', (err) => {
+        console.error('Peer error:', err);
+        if (err.type === 'unavailable-id') {
+          // Retry with new code if collision (rare)
+          startSession(); 
+        } else {
+          setConnectionState(ConnectionState.ERROR);
+          setStatusMessage(`Bağlantı Hatası: ${err.type}`);
         }
-      };
+      });
 
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      setConnectionState(ConnectionState.WAITING_FOR_ANSWER);
-      setStatusMessage('Ses yakalandı. Karşı tarafın bağlanması bekleniyor...');
+      // 3. Listen for connection from Receiver
+      peer.on('connection', (conn) => {
+        connectionRef.current = conn;
+        
+        conn.on('open', () => {
+          // Receiver connected via data channel. Now call them with the stream.
+          // Note: Ideally receiver sends their ID, but conn.peer is the receiver's ID.
+          setConnectionState(ConnectionState.CONNECTED);
+          setStatusMessage('Alıcı bulundu. Ses aktarılıyor...');
+          
+          if (localStream.current) {
+             const call = peer.call(conn.peer, localStream.current);
+             
+             call.on('close', () => {
+                setConnectionState(ConnectionState.WAITING_FOR_PEER);
+                setStatusMessage('Alıcı ayrıldı. Yeni bağlantı bekleniyor...');
+             });
+          }
+        });
+      });
 
     } catch (err: any) {
-      console.error("Error starting capture:", err);
+      console.error("Error starting session:", err);
       setConnectionState(ConnectionState.ERROR);
-      setStatusMessage(`Hata: ${err.message || 'Ses yakalanamadı.'}`);
+      setStatusMessage(`Hata: ${err.message || 'Oturum başlatılamadı.'}`);
     }
   };
 
-  const handleConnect = async () => {
-    if (!peerConnection.current || !remoteAnswer) return;
-    try {
-      const answerDesc = JSON.parse(atob(remoteAnswer));
-      await peerConnection.current.setRemoteDescription(new RTCSessionDescription(answerDesc));
-      setConnectionState(ConnectionState.CONNECTED);
-      setStatusMessage('Bağlandı! Ses aktarımı başladı.');
-    } catch (err) {
-      console.error("Invalid Answer:", err);
-      setStatusMessage('Hata: Geçersiz bağlantı kodu.');
-    }
-  };
-
-  // Helper to get status visual
   const getStatusBadge = () => {
     switch (connectionState) {
       case ConnectionState.CONNECTED:
@@ -107,11 +130,21 @@ export const Sender: React.FC = () => {
             <span className="text-xs font-semibold text-green-400">BAĞLI - YAYINDA</span>
           </div>
         );
-      case ConnectionState.WAITING_FOR_ANSWER:
+      case ConnectionState.WAITING_FOR_PEER:
         return (
            <div className="flex items-center gap-2 px-3 py-1 bg-yellow-500/10 border border-yellow-500/20 rounded-full">
             <span className="w-2.5 h-2.5 bg-yellow-500 rounded-full animate-pulse"></span>
-            <span className="text-xs font-semibold text-yellow-400">BEKLENİYOR</span>
+            <span className="text-xs font-semibold text-yellow-400">ALICI BEKLENİYOR</span>
+           </div>
+        );
+      case ConnectionState.GENERATING_CODE:
+        return (
+           <div className="flex items-center gap-2 px-3 py-1 bg-indigo-500/10 border border-indigo-500/20 rounded-full">
+            <svg className="animate-spin h-3 w-3 text-indigo-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            <span className="text-xs font-semibold text-indigo-400">HAZIRLANIYOR</span>
            </div>
         );
       case ConnectionState.ERROR:
@@ -138,7 +171,7 @@ export const Sender: React.FC = () => {
             {getStatusBadge()}
         </div>
         <h2 className="text-3xl font-bold text-white">Ses Gönder</h2>
-        <p className="text-zinc-400">Bu cihazdan ses yakalayın ve başka bir cihaza aktarın.</p>
+        <p className="text-zinc-400">Ses kaynağını seçin ve kodu paylaşın.</p>
       </div>
 
       <div className="bg-zinc-900/50 backdrop-blur border border-zinc-800 p-6 rounded-2xl shadow-xl">
@@ -176,16 +209,15 @@ export const Sender: React.FC = () => {
                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                    </svg>
                    <p className="text-xs text-indigo-200">
-                     <strong>Önemli:</strong> "Yakalama Başlat" butonuna tıkladıktan sonra açılan tarayıcı penceresinde 
-                     <strong> "Sistem sesini paylaş"</strong> (Share system audio) kutucuğunu işaretlemeyi unutmayın.
-                     <br/><span className="opacity-75 block mt-1">Mobil cihazlar sistem sesi paylaşımını desteklemeyebilir.</span>
+                     <strong>Önemli:</strong> Butona tıkladıktan sonra açılan pencerede 
+                     <strong> "Sistem sesini paylaş"</strong> (Share system audio) kutucuğunu işaretleyin.
                    </p>
                 </div>
               )}
             </div>
             
-            <Button onClick={startCapture} className="w-full py-4 text-lg">
-              Yakalama Başlat
+            <Button onClick={startSession} className="w-full py-4 text-lg">
+              Yayın Başlat
             </Button>
             
             {connectionState === ConnectionState.ERROR && (
@@ -195,46 +227,40 @@ export const Sender: React.FC = () => {
             )}
           </div>
         ) : (
-            <div className="space-y-6">
-                 {/* Step 1: Show Offer */}
-                 <div className="space-y-2">
-                    <div className="flex items-center gap-3">
-                         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">1</span>
-                         <h3 className="font-semibold text-zinc-200">Bu Kodu Paylaş</h3>
-                    </div>
-                    <ConnectionCodeBox 
-                        label="Bağlantı Kodu" 
-                        code={localOffer} 
-                        description="Bu kodu kopyalayın ve sesi dinleyecek olan 'Alıcı' cihaza yapıştırın."
-                    />
-                 </div>
+            <div className="space-y-8">
+                 <ConnectionCodeBox 
+                    label="Bağlantı Kodunuz" 
+                    code={connectionCode} 
+                    description="Bu kodu dinleyici ile paylaşın."
+                 />
 
-                 {/* Step 2: Receive Answer */}
-                 <div className="space-y-2">
-                    <div className="flex items-center gap-3">
-                         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-zinc-700 text-xs font-bold text-white">2</span>
-                         <h3 className="font-semibold text-zinc-200">Alıcıdan Gelen Kodu Yapıştır</h3>
-                    </div>
-                    <textarea
-                        value={remoteAnswer}
-                        onChange={(e) => setRemoteAnswer(e.target.value)}
-                        placeholder="Alıcı cihazdan gelen kodu buraya yapıştırın..."
-                        className="w-full h-24 bg-zinc-950 text-xs text-zinc-300 font-mono p-3 rounded-lg border border-zinc-800 focus:ring-1 focus:ring-indigo-500 outline-none resize-none"
-                    />
-                 </div>
-
-                 <Button 
-                    onClick={handleConnect} 
-                    disabled={!remoteAnswer || connectionState === ConnectionState.CONNECTED} 
-                    className="w-full"
-                    variant={connectionState === ConnectionState.CONNECTED ? 'secondary' : 'primary'}
-                 >
-                    {connectionState === ConnectionState.CONNECTED ? 'Bağlantı Kuruldu' : 'Bağlan'}
-                 </Button>
-
-                 {connectionState === ConnectionState.CONNECTED && (
-                     <div className="mt-4 p-4 bg-green-900/20 border border-green-900/50 rounded-lg text-green-200 text-center text-sm">
-                         {statusMessage}
+                 {connectionState === ConnectionState.CONNECTED ? (
+                     <div className="flex flex-col items-center gap-3 p-6 bg-green-500/5 rounded-2xl border border-green-500/10">
+                        <div className="relative">
+                           <div className="absolute -inset-4 bg-green-500/20 rounded-full animate-ping opacity-75"></div>
+                           <div className="relative bg-green-500 p-3 rounded-full text-white shadow-lg shadow-green-500/30">
+                              <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                              </svg>
+                           </div>
+                        </div>
+                        <h3 className="text-xl font-bold text-white mt-2">Yayındasınız</h3>
+                        <p className="text-zinc-400 text-sm text-center">Ses şu anda alıcı cihaza aktarılıyor.</p>
+                        <Button variant="danger" onClick={() => { destroyPeer(); setConnectionState(ConnectionState.IDLE); }} className="mt-2">
+                           Yayını Durdur
+                        </Button>
+                     </div>
+                 ) : (
+                     <div className="flex flex-col items-center gap-4 text-zinc-500 p-4">
+                        <div className="animate-pulse flex space-x-2">
+                           <div className="w-2 h-2 bg-zinc-500 rounded-full"></div>
+                           <div className="w-2 h-2 bg-zinc-500 rounded-full"></div>
+                           <div className="w-2 h-2 bg-zinc-500 rounded-full"></div>
+                        </div>
+                        <p className="text-sm">Alıcı cihazın bağlanması bekleniyor...</p>
+                        <Button variant="ghost" onClick={() => { destroyPeer(); setConnectionState(ConnectionState.IDLE); }} className="text-zinc-400">
+                           İptal Et
+                        </Button>
                      </div>
                  )}
             </div>
