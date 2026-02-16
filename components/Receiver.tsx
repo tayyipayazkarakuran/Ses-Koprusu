@@ -64,10 +64,15 @@ export const Receiver: React.FC = () => {
            call.on('stream', (remoteStream) => {
               if (audioRef.current) {
                  audioRef.current.srcObject = remoteStream;
-                 audioRef.current.play().catch(e => {
-                    console.warn("Autoplay blocked:", e);
-                    setStatusMessage("Ses hazır. Dinlemek için 'Sesi Oynat' butonuna basın.");
-                 });
+                 // Attempt to play automatically
+                 const playPromise = audioRef.current.play();
+                 if (playPromise !== undefined) {
+                    playPromise.catch(error => {
+                        console.warn("Autoplay blocked:", error);
+                        // Even if blocked, we update status, user might have interacted enough
+                        setStatusMessage("Ses yayını aktif. (Otomatik oynatma tarayıcı tarafından engellenirse sayfaya tıklayın)");
+                    });
+                 }
               }
            });
            
@@ -94,13 +99,6 @@ export const Receiver: React.FC = () => {
       setStatusMessage("Başlatılamadı.");
     }
   };
-
-  const manualPlay = () => {
-      if(audioRef.current) {
-          audioRef.current.play();
-          setStatusMessage("Ses oynatılıyor...");
-      }
-  }
 
   const getStatusBadge = () => {
     switch (connectionState) {
@@ -152,7 +150,7 @@ export const Receiver: React.FC = () => {
       </div>
 
       <div className="bg-zinc-900/50 backdrop-blur border border-zinc-800 p-6 rounded-2xl shadow-xl space-y-6">
-        <audio ref={audioRef} controls className="hidden" />
+        <audio ref={audioRef} autoPlay playsInline className="hidden" />
 
         {connectionState !== ConnectionState.CONNECTED ? (
            <div className="space-y-6">
@@ -209,10 +207,6 @@ export const Receiver: React.FC = () => {
                         <h3 className="text-xl font-semibold text-white">Ses Oynatılıyor</h3>
                         <p className="text-sm text-zinc-400">{statusMessage}</p>
                      </div>
-
-                     <Button variant="secondary" onClick={manualPlay} className="px-8">
-                         Sesi Yeniden Oynat / Sesi Aç
-                     </Button>
                 </div>
                 
                 <Button variant="ghost" onClick={() => { destroyPeer(); setConnectionState(ConnectionState.IDLE); setInputCode(''); }} className="w-full text-zinc-500 hover:text-red-400">
